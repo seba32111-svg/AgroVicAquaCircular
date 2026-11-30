@@ -192,3 +192,46 @@ def test_eliminar_dispositivo_con_historial(client, database, runtime):
     assert client.post(path + "/eliminar").status_code == 302
     assert database.dispositivos.find_one({"_id": oid}) is None
     assert database.lecturas_sensor.count_documents({"meta.dispositivo_id": oid}) == before
+
+
+def test_deshabilitar_y_eliminar_zona_con_riego_activo(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    oid = IDS["zone_1"]
+    zone = database.zonas_cultivo.find_one({"_id": oid})
+    event_id = database.eventos_riego.insert_one({
+        "zona_id": oid, "usuario_id": IDS["operator"], "tipo": "manual",
+        "fuente": "principal", "estado": "activo", "volumen_l": 2.0,
+        "iniciado_en": datetime.now(timezone.utc),
+    }).inserted_id
+    path = f"/admin/zonas/{oid}"
+    assert client.post(path + "/eliminar").status_code == 409
+    assert client.post(path + "/editar", data={
+        k: zone[k] for k in ("nombre", "cultivo", "ubicacion")
+    }).status_code == 302
+    event = database.eventos_riego.find_one({"_id": event_id})
+    assert event["estado"] == "detenido_seguridad"
+    assert event["finalizado_en"]
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.zonas_cultivo.find_one({"_id": oid}) is None
+    assert database.eventos_riego.find_one({"_id": event_id})
+
+
+def test_deshabilitar_y_eliminar_regla_con_riego_activo(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    zone_id = IDS["zone_1"]
+    rule = database.reglas_riego.find_one({"zona_id": zone_id, "activa": True})
+    event_id = database.eventos_riego.insert_one({
+        "zona_id": zone_id, "regla_id": rule["_id"], "usuario_id": IDS["operator"],
+        "tipo": "manual", "fuente": "principal", "estado": "activo",
+        "volumen_l": 2.0, "iniciado_en": datetime.now(timezone.utc),
+    }).inserted_id
+    fields = ("humedad_inicio_pct", "humedad_detencion_pct", "nivel_recuperada_min_pct",
+              "turbidez_max_ntu", "conductividad_max_us_cm", "duracion_max_min",
+              "prioridad_fuente", "horario_inicio")
+    path = f"/admin/reglas/{rule['_id']}"
+    assert client.post(path + "/eliminar").status_code == 409
+    assert client.post(path + "/editar", data={key: str(rule[key]) for key in fields}).status_code == 302
+    assert database.eventos_riego.find_one({"_id": event_id})["estado"] == "detenido_seguridad"
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.reglas_riego.find_one({"_id": rule["_id"]}) is None
+    assert database.eventos_riego.find_one({"_id": event_id})

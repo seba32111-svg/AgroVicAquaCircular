@@ -56,6 +56,18 @@ def ensure_no_live_irrigation(zone_id):
     return db().eventos_riego.find_one({"zona_id": zone_id, "estado": "activo"}) is None
 
 
+def close_irrigation_events(zone_id, reason):
+    # Cierre de eventos del piloto web; no acredita parada física de actuadores.
+    result = db().eventos_riego.update_many(
+        {"zona_id": zone_id, "estado": "activo"},
+        {"$set": {"estado": "detenido_seguridad", "finalizado_en": utcnow(),
+                  "motivo_detencion": reason}},
+    )
+    if result.modified_count:
+        audit("riego_cerrado_por_administracion", "exitoso", str(zone_id),
+              {"motivo": reason, "eventos": result.modified_count})
+
+
 @crud.post("/usuarios/<user_id>/editar")
 @roles_required("administrador")
 def edit_user(user_id):
@@ -122,13 +134,12 @@ def edit_zone(zone_id):
     except ValueError:
         return error("Nombre, cultivo o ubicacion invalidos.")
     active = request.form.get("activa") == "on"
-    if not active and not ensure_no_live_irrigation(oid):
-        return error("Primero debes detener el riego activo.", 409)
     db().zonas_cultivo.update_one({"_id": oid}, {"$set": {
         "nombre": name, "cultivo": crop, "ubicacion": location,
         "activa": active, "actualizada_en": utcnow(),
     }})
     if not active:
+        close_irrigation_events(oid, "zona_deshabilitada")
         db().dispositivos.update_many({"zona_id": oid, "activo": True}, {"$set": {
             "activo": False, "estado": "inactivo", "actualizado_en": utcnow(),
         }})
@@ -146,8 +157,7 @@ def delete_zone(zone_id):
         abort(404)
     if previous.get("activa") is not False:
         return error("Primero debes deshabilitar la zona en Modificar para eliminarla.", 409)
-    if not ensure_no_live_irrigation(oid):
-        return error("Primero debes detener el riego activo.", 409)
+    close_irrigation_events(oid, "zona_eliminada")
     return remove_inactive("zonas_cultivo", oid, "activa", "zona_eliminada", "Registro de zona",
                            {"nombre": previous.get("nombre"), "cultivo": previous.get("cultivo"),
                             "ubicacion": previous.get("ubicacion")})
@@ -254,8 +264,8 @@ def edit_rule(rule_id):
         return error("Los parámetros de la regla no son válidos.")
     if active and not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
         return error("La regla requiere una zona activa.", 409)
-    if not ensure_no_live_irrigation(zone_id):
-        return error("Primero debes detener el riego activo de esta zona.", 409)
+    if active and not ensure_no_live_irrigation(zone_id):
+        return error("No se puede activar o cambiar una regla durante un riego activo. Deshabilita la regla actual primero.", 409)
     changed = any(previous.get(key) != value for key, value in values.items())
     if changed:
         latest = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", -1)])
@@ -272,6 +282,8 @@ def edit_rule(rule_id):
     if active:
         db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
     db().reglas_riego.update_one({"_id": target}, {"$set": {"activa": active}})
+    if not active and previous.get("activa"):
+        close_irrigation_events(zone_id, "regla_deshabilitada")
     audit("regla_modificada_panel", "exitoso", str(target),
           {"version": version, "activa": active, "version_anterior_id": str(oid)})
     flash("Regla actualizada." if not changed else "Nueva versión guardada; se conserva la anterior.", "success")
