@@ -136,7 +136,10 @@ def test_crud_baja_zona_conserva_lecturas(client, database, runtime):
     before = database.lecturas_sensor.count_documents({"meta.zona_id": IDS["zone_1"]})
     zone = database.zonas_cultivo.find_one({"_id": IDS["zone_1"]})
     assert client.post(f"/admin/zonas/{IDS['zone_1']}/editar", data={k: zone[k] for k in ("nombre", "cultivo", "ubicacion")}).status_code == 302
-    assert client.post(f"/admin/zonas/{IDS['zone_1']}/eliminar").status_code == 409
+    assert client.post(f"/admin/zonas/{IDS['zone_1']}/eliminar").status_code == 302
+    assert database.zonas_cultivo.find_one({"_id": IDS["zone_1"]}) is None
+    assert database.reglas_riego.count_documents({"zona_id": IDS["zone_1"], "activa": True}) == 0
+    assert database.fuentes_agua.count_documents({"zona_id": IDS["zone_1"], "activa": True}) == 0
     assert database.dispositivos.count_documents({"zona_id": IDS["zone_1"], "activo": True}) == 0
     assert database.lecturas_sensor.count_documents({"meta.zona_id": IDS["zone_1"]}) == before
 
@@ -175,3 +178,17 @@ def test_crud_regla(client, database, runtime):
     assert client.post(path + "/eliminar").status_code == 302
     assert database.reglas_riego.find_one({"_id": rule["_id"]}) is None
     assert database.reglas_riego.find_one({"_id": updated["_id"]})["activa"] is True
+
+
+def test_eliminar_dispositivo_con_historial(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    oid = IDS["device_1"]
+    device = database.dispositivos.find_one({"_id": oid})
+    before = database.lecturas_sensor.count_documents({"meta.dispositivo_id": oid})
+    assert before > 0
+    data = {key: str(device[key]) for key in ("nombre", "modelo", "zona_id", "intervalo_segundos")}
+    path = f"/admin/dispositivos/{oid}"
+    assert client.post(path + "/editar", data=data).status_code == 302
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.dispositivos.find_one({"_id": oid}) is None
+    assert database.lecturas_sensor.count_documents({"meta.dispositivo_id": oid}) == before

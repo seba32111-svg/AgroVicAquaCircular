@@ -33,15 +33,20 @@ def text_value(field, low, high):
     return value
 
 
-def has_references(checks):
-    return any(db()[collection].find_one(query, {"_id": 1}) is not None
-               for collection, query in checks)
-
-
 def remove_inactive(collection, oid, state_field, event, label, detail=None):
     result = db()[collection].delete_one({"_id": oid, state_field: False})
     if not result.deleted_count:
         return error("El registro cambió de estado. Actualiza la página e inténtalo nuevamente.", 409)
+    if collection == "zonas_cultivo":
+        # Conservar los documentos relacionados, pero impedir su uso operativo.
+        db().dispositivos.update_many({"zona_id": oid}, {"$set": {
+            "activo": False, "estado": "inactivo", "actualizado_en": utcnow(),
+        }})
+        db().reglas_riego.update_many({"zona_id": oid}, {"$set": {"activa": False}})
+        db().fuentes_agua.update_many({"zona_id": oid}, {"$set": {"activa": False}})
+    elif collection == "usuarios":
+        db().tokens_recuperacion.update_many({"usuario_id": oid, "usado_en": None},
+                                            {"$set": {"usado_en": utcnow()}})
     audit(event, "exitoso", str(oid), detail or {})
     flash(f"{label} eliminado correctamente.", "success")
     return redirect(url_for("admin_panel"))
@@ -101,14 +106,6 @@ def delete_user(user_id):
         return error("No puedes eliminar tu propia cuenta.", 409)
     if previous.get("activo") is not False:
         return error("Primero debes deshabilitar el usuario en Modificar para eliminarlo.", 409)
-    if has_references([
-        ("eventos_riego", {"usuario_id": oid}),
-        ("reglas_riego", {"creada_por": oid}),
-        ("alertas", {"$or": [{"confirmada_por": oid}, {"cerrada_por": oid}]}),
-        ("auditoria", {"usuario_id": oid}),
-        ("tokens_recuperacion", {"usuario_id": oid}),
-    ]):
-        return error("El usuario tiene registros asociados. Debe permanecer deshabilitado para conservar la trazabilidad.", 409)
     return remove_inactive("usuarios", oid, "activo", "usuario_eliminado", "Usuario",
                            {"nombre": previous.get("nombre"), "rol": previous.get("rol")})
 
@@ -149,17 +146,11 @@ def delete_zone(zone_id):
         abort(404)
     if previous.get("activa") is not False:
         return error("Primero debes deshabilitar la zona en Modificar para eliminarla.", 409)
-    if has_references([
-        ("dispositivos", {"zona_id": oid}),
-        ("fuentes_agua", {"zona_id": oid}),
-        ("reglas_riego", {"zona_id": oid}),
-        ("eventos_riego", {"zona_id": oid}),
-        ("alertas", {"zona_id": oid}),
-        ("lecturas_sensor", {"meta.zona_id": oid}),
-    ]):
-        return error("La zona tiene dispositivos, configuración o historial asociado. Conserva la zona deshabilitada; no se borrarán sus datos.", 409)
+    if not ensure_no_live_irrigation(oid):
+        return error("Primero debes detener el riego activo.", 409)
     return remove_inactive("zonas_cultivo", oid, "activa", "zona_eliminada", "Registro de zona",
-                           {"nombre": previous.get("nombre")})
+                           {"nombre": previous.get("nombre"), "cultivo": previous.get("cultivo"),
+                            "ubicacion": previous.get("ubicacion")})
 
 @crud.post("/dispositivos")
 @roles_required("administrador")
@@ -230,14 +221,8 @@ def delete_device(device_id):
         abort(404)
     if previous.get("activo") is not False:
         return error("Primero debes deshabilitar el dispositivo en Modificar para eliminarlo.", 409)
-    if has_references([
-        ("lecturas_sensor", {"meta.dispositivo_id": oid}),
-        ("eventos_riego", {"dispositivo_id": oid}),
-        ("alertas", {"dispositivo_id": oid}),
-    ]):
-        return error("El dispositivo tiene historial asociado. Debe permanecer deshabilitado para conservar sus lecturas.", 409)
     return remove_inactive("dispositivos", oid, "activo", "dispositivo_eliminado", "Dispositivo",
-                           {"nombre": previous.get("nombre")})
+                           {"nombre": previous.get("nombre"), "zona_id": str(previous.get("zona_id"))})
 
 
 @crud.post("/reglas/<rule_id>/editar")
@@ -302,11 +287,6 @@ def delete_rule(rule_id):
         abort(404)
     if previous.get("activa") is not False:
         return error("Primero debes deshabilitar la regla en Modificar para eliminarla.", 409)
-    if not ensure_no_live_irrigation(previous["zona_id"]) or has_references([
-        ("eventos_riego", {"regla_id": oid}),
-        ("lecturas_sensor", {"regla_id": oid}),
-    ]):
-        return error("La regla tiene operaciones asociadas. Conserva la versión deshabilitada.", 409)
     detail = {key: previous.get(key) for key in (
         "version", "humedad_inicio_pct", "humedad_detencion_pct", "nivel_recuperada_min_pct",
         "turbidez_max_ntu", "conductividad_max_us_cm", "duracion_max_min", "prioridad_fuente", "horario_inicio")}

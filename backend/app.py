@@ -786,7 +786,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not token and request.headers.get("Authorization", "").startswith("Bearer "):
             token = request.headers["Authorization"][7:]
         token_hash = hashlib.sha256(token.encode()).hexdigest()
-        return db().dispositivos.find_one({"token_hash": token_hash, "activo": True})
+        device = db().dispositivos.find_one({"token_hash": token_hash, "activo": True})
+        if device and db().zonas_cultivo.find_one({"_id": device["zona_id"], "activa": True}):
+            return device
+        return None
 
     @app.post("/api/v1/lecturas")
     def ingest_reading():
@@ -980,7 +983,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         except Exception:
             return jsonify(error="zona_invalida"), 400
         name = str(payload.get("nombre", "")).strip()
-        if len(name) < 3 or not db().zonas_cultivo.find_one({"_id": zone_id}):
+        if len(name) < 3 or not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
             return jsonify(error="dispositivo_invalido"), 400
         provisioning_token = secrets.token_urlsafe(32)
         result = db().dispositivos.insert_one(
@@ -1005,7 +1008,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         allowed = {key: payload[key] for key in ("nombre", "activo", "estado") if key in payload}
         if not allowed:
             return jsonify(error="sin_cambios_validos"), 400
-        result = db().dispositivos.update_one({"_id": as_oid(device_id)}, {"$set": allowed})
+        device = db().dispositivos.find_one({"_id": as_oid(device_id)})
+        if not device:
+            return jsonify(error="dispositivo_no_encontrado"), 404
+        if allowed.get("activo", device.get("activo")) and not db().zonas_cultivo.find_one(
+                {"_id": device["zona_id"], "activa": True}):
+            return jsonify(error="zona_inactiva_o_eliminada"), 409
+        result = db().dispositivos.update_one({"_id": device["_id"]}, {"$set": allowed})
         if not result.matched_count:
             return jsonify(error="dispositivo_no_encontrado"), 404
         audit("dispositivo_actualizado", "exitoso", device_id, allowed)

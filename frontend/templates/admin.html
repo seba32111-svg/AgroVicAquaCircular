@@ -98,7 +98,7 @@
           <button class="primary span-3" type="submit">Guardar zona</button>
         </form>
       </details>
-      <form method="post" action="{{ url_for('crud.delete_zone', zone_id=zona._id) }}" {% if zona.activa %}data-block-message="Primero debes deshabilitar el registro en Modificar para eliminarlo."{% else %}data-confirm="¿Eliminar definitivamente este registro de zona? Esta acción no se puede deshacer."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
+      <form method="post" action="{{ url_for('crud.delete_zone', zone_id=zona._id) }}" {% if zona.activa %}data-block-message="Primero debes deshabilitar el registro en Modificar para eliminarlo."{% else %}data-confirm="¿Eliminar definitivamente esta zona? Sus dispositivos, fuentes y reglas quedarán inactivos y el historial se conservará."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
     </div>
   </div>
   {% else %}<p>No hay zonas registradas.</p>{% endfor %}
@@ -152,5 +152,5 @@
   </div>
   {% else %}<p>No hay reglas registradas.</p>{% endfor %}
 </section>
-<p class="muted">Para deshabilitar o reactivar un registro, abre Modificar, cambia la casilla de estado y guarda. Eliminar solo está permitido si el registro está inactivo y no tiene dependencias que deban conservarse.</p>
+<p class="muted">Para deshabilitar o reactivar un registro, abre Modificar, cambia la casilla de estado y guarda. Eliminar borra definitivamente el registro inactivo; los historiales asociados se conservan.</p>
 {% endblock %}
