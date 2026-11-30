@@ -535,10 +535,13 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def dashboard():
         zones = list(db().zonas_cultivo.find({"activa": True}).sort("nombre", ASCENDING))
+        active_zones = {item["zona_id"] for item in db().eventos_riego.find(
+            {"estado": "activo"}, {"zona_id": 1})}
         cards = []
         for zone in zones:
             reading = latest_reading(zone["_id"])
-            cards.append({"zona": zone, "lectura": reading, "decision": source_decision(zone["_id"], reading)})
+            cards.append({"zona": zone, "lectura": reading, "decision": source_decision(zone["_id"], reading),
+                          "riego_activo": zone["_id"] in active_zones})
         alerts = list(
             db().alertas.find({"estado": {"$in": ["activa", "confirmada"]}})
             .sort("creada_en", DESCENDING)
@@ -664,10 +667,25 @@ def create_app(test_config: dict | None = None) -> Flask:
     def manual_irrigation():
         event, status, error = create_irrigation(request.form.to_dict(), current_user())
         if error:
-            flash(f"Orden rechazada: {error.replace('_', ' ')}.", "error")
-            return redirect(url_for("dashboard")), status
-        flash("Orden registrada con trazabilidad.", "success")
-        return redirect(url_for("dashboard"))
+            messages = {
+                "zona_invalida": "Selecciona una zona válida.",
+                "zona_no_encontrada": "La zona no existe o está deshabilitada.",
+                "accion_invalida": "Selecciona iniciar o detener.",
+                "sin_riego_activo": "Esta zona no tiene un riego activo. Selecciona Iniciar.",
+                "riego_en_conflicto": "Esta zona ya tiene un riego activo. Selecciona Detener antes de iniciar otro.",
+                "operador_no_autorizado": "Tu cuenta no tiene permiso para controlar el riego.",
+                "sin_regla_activa": "Activa una regla de riego para esta zona en Administración.",
+                "fuente_invalida": "Selecciona una fuente válida.",
+                "fuente_recuperada_no_apta": "El agua recuperada no cumple las condiciones de calidad o nivel. Selecciona Automática segura o Principal.",
+                "duracion_o_volumen_invalido": "Revisa la duración y el volumen estimado.",
+                "limite_operacional_excedido": "La duración supera el máximo de la regla activa o el volumen está fuera del rango permitido.",
+                "motivo_requerido": "Escribe un motivo de al menos cinco caracteres.",
+            }
+            flash(messages.get(error, "No se pudo registrar la orden."), "error")
+        else:
+            flash("Riego simulado iniciado correctamente." if status == 201
+                  else "Riego simulado detenido correctamente.", "success")
+        return redirect(url_for("dashboard"), code=303)
 
     @app.get("/alertas")
     @login_required
@@ -684,7 +702,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(404)
         if action == "cerrar" and alert.get("severidad") == "critica" and current_user()["rol"] != "administrador":
             flash("Solo el administrador puede cerrar una alerta critica.", "error")
-            return redirect(url_for("alerts_page")), 403
+            return alerts_page(), 403
         state = "cerrada" if action == "cerrar" else "confirmada"
         field = "cerrada_por" if state == "cerrada" else "confirmada_por"
         db().alertas.update_one(

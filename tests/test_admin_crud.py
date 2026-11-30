@@ -266,3 +266,28 @@ def test_versionar_regla_con_riego_activo(client, database, runtime):
     assert updated["version"] > previous["version"]
     assert updated["humedad_inicio_pct"] == 34
     assert database.reglas_riego.count_documents({"zona_id": zone_id, "activa": True}) == 1
+
+
+def test_control_manual_web_redireccion_y_conflicto(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    zone_id = IDS["zone_1"]
+    database.eventos_riego.update_many({"zona_id": zone_id, "estado": "activo"},
+                                     {"$set": {"estado": "completado", "finalizado_en": datetime.now(timezone.utc)}})
+    data = {"zona_id": str(zone_id), "accion": "iniciar", "fuente": "principal",
+            "duracion_min": "5", "volumen_l": "12", "motivo": "Prueba de control manual"}
+    response = client.post("/riego/manual", data=data)
+    assert response.status_code == 303
+    assert response.headers["Location"] == "/"
+    conflict = client.post("/riego/manual", data=data, follow_redirects=True)
+    assert conflict.status_code == 200
+    assert b"ya tiene un riego activo" in conflict.data
+    assert b"Control manual" in conflict.data
+    stopped = client.post("/riego/manual", data={**data, "accion": "detener"}, follow_redirects=True)
+    assert stopped.status_code == 200
+    assert b"Riego simulado detenido correctamente" in stopped.data
+    assert database.eventos_riego.count_documents({"zona_id": zone_id, "estado": "activo"}) == 0
+    database.reglas_riego.update_many({"zona_id": zone_id}, {"$set": {"activa": False}})
+    rejected = client.post("/riego/manual", data=data, follow_redirects=True)
+    assert rejected.status_code == 200
+    assert b"Activa una regla de riego" in rejected.data
+    assert database.eventos_riego.count_documents({"zona_id": zone_id, "estado": "activo"}) == 0

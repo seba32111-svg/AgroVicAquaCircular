@@ -38,9 +38,10 @@
 <section class="split-panel">
   <article class="panel">
     <div class="section-title compact"><div><p class="eyebrow">Formulario operativo</p><h2>Control manual</h2></div></div>
+    <p class="muted">Selecciona una zona y su acción según el estado indicado. Las órdenes corresponden al piloto simulado.</p>
     <form action="{{ url_for('manual_irrigation') }}" method="post" class="form-grid">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <label>Zona<select name="zona_id" required>{% for card in cards %}<option value="{{ card.zona._id }}">{{ card.zona.nombre }}</option>{% endfor %}</select></label>
+      <label>Zona<select name="zona_id" required>{% for card in cards %}<option value="{{ card.zona._id }}">{{ card.zona.nombre }}{% if card.riego_activo %} · Riego activo{% elif not card.decision.regla %} · Sin regla activa{% else %} · Sin riego activo{% endif %}</option>{% endfor %}</select></label>
       <label>Acción<select name="accion"><option value="iniciar">Iniciar</option><option value="detener">Detener</option></select></label>
       <label>Fuente<select name="fuente"><option value="automatica">Automática segura</option><option value="recuperada">Recuperada</option><option value="principal">Principal</option></select></label>
       <label>Duración (min)<input type="number" name="duracion_min" min="1" max="12" value="5" required></label>
