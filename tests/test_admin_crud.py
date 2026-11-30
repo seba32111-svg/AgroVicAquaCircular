@@ -291,3 +291,22 @@ def test_control_manual_web_redireccion_y_conflicto(client, database, runtime):
     assert rejected.status_code == 200
     assert b"Activa una regla de riego" in rejected.data
     assert database.eventos_riego.count_documents({"zona_id": zone_id, "estado": "activo"}) == 0
+
+
+def test_alertas_demostracion(client, database, runtime):
+    assert login(client, runtime, "operator").status_code == 200
+    assert client.post("/alertas/demostracion").status_code == 403
+    assert login(client, runtime).status_code == 200
+    assert client.post("/alertas/demostracion").status_code == 303
+    assert database.alertas.count_documents({"simulada": True, "estado": "activa"}) == 2
+    assert client.post("/alertas/demostracion").status_code == 303
+    assert database.alertas.count_documents({"simulada": True, "estado": "activa"}) == 2
+    alert = database.alertas.find_one({"simulada": True})
+    path = f"/alertas/{alert['_id']}"
+    assert client.post(path, data={"accion": "confirmar"}).status_code == 302
+    assert database.alertas.find_one({"_id": alert["_id"]})["estado"] == "confirmada"
+    assert client.post(path, data={"accion": "cerrar"}).status_code == 302
+    assert database.alertas.find_one({"_id": alert["_id"]})["estado"] == "cerrada"
+    assert client.post(path, data={"accion": "reactivar"}).status_code == 303
+    assert database.alertas.find_one({"_id": alert["_id"]})["estado"] == "activa"
+    assert client.get("/alertas").status_code == 200

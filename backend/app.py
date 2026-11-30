@@ -693,13 +693,60 @@ def create_app(test_config: dict | None = None) -> Flask:
         alerts = list(db().alertas.find().sort("creada_en", DESCENDING).limit(100))
         return render_template("alerts.html", alertas=alerts)
 
+    @app.post("/alertas/demostracion")
+    @roles_required("administrador")
+    def demo_alerts():
+        zones = list(db().zonas_cultivo.find({"activa": True}).sort("nombre", ASCENDING).limit(2))
+        if not zones:
+            flash("Crea o habilita una zona para generar alertas de demostración.", "error")
+            return redirect(url_for("alerts_page"), code=303)
+        scenarios = [
+            ("demo_humedad_baja", "media", "SIMULACIÓN: humedad del suelo bajo el umbral configurado."),
+            ("demo_calidad_fuera_rango", "alta", "SIMULACIÓN: calidad del agua recuperada fuera de los límites."),
+        ]
+        created = 0
+        for index, (kind, severity, message) in enumerate(scenarios):
+            if db().alertas.find_one({"tipo": kind, "simulada": True, "estado": "activa"}):
+                continue
+            zone = zones[index % len(zones)]
+            result = db().alertas.insert_one({
+                "zona_id": zone["_id"], "tipo": kind, "severidad": severity,
+                "mensaje": message, "estado": "activa", "simulada": True,
+                "creada_en": utcnow(), "confirmada_por": None, "cerrada_por": None,
+            })
+            audit("alerta_demo_creada", "exitoso", str(result.inserted_id), {"simulada": True})
+            created += 1
+        flash(f"Alertas de demostración disponibles. Nuevas: {created}.", "success")
+        return redirect(url_for("alerts_page"), code=303)
+
     @app.post("/alertas/<alert_id>")
     @roles_required("administrador", "operador")
     def update_alert_form(alert_id):
         action = request.form.get("accion", "confirmar")
-        alert = db().alertas.find_one({"_id": as_oid(alert_id)})
+        try:
+            alert = db().alertas.find_one({"_id": as_oid(alert_id)})
+        except (InvalidId, ValueError, TypeError):
+            abort(404)
         if not alert:
             abort(404)
+        if action == "reactivar":
+            if current_user()["rol"] != "administrador" or not alert.get("simulada"):
+                abort(403)
+            if alert["estado"] != "cerrada":
+                flash("Solo se pueden reactivar alertas de demostración cerradas.", "error")
+                return redirect(url_for("alerts_page"), code=303)
+            db().alertas.update_one({"_id": alert["_id"], "estado": "cerrada"}, {
+                "$set": {"estado": "activa", "reactivada_en": utcnow(),
+                         "reactivada_por": current_user()["_id"],
+                         "confirmada_por": None, "cerrada_por": None},
+                "$unset": {"confirmada_en": "", "cerrada_en": ""},
+            })
+            audit("alerta_demo_reactivada", "exitoso", alert_id, {"simulada": True})
+            flash("Alerta de demostración reactivada.", "success")
+            return redirect(url_for("alerts_page"), code=303)
+        if action not in {"confirmar", "cerrar"} or alert["estado"] == "cerrada":
+            flash("La acción no corresponde al estado de la alerta.", "error")
+            return redirect(url_for("alerts_page"), code=303)
         if action == "cerrar" and alert.get("severidad") == "critica" and current_user()["rol"] != "administrador":
             flash("Solo el administrador puede cerrar una alerta critica.", "error")
             return alerts_page(), 403

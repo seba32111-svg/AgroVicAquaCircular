@@ -2,14 +2,23 @@
 {% block title %}Alertas | AgroVic{% endblock %}
 {% block content %}
 <header class="page-heading"><div><p class="eyebrow">Continuidad y seguridad</p><h1>Centro de alertas</h1><p>Confirmación operativa y cierre controlado de eventos críticos.</p></div></header>
+{% if usuario_actual.rol == 'administrador' %}
+<section class="panel">
+  <div class="section-title compact"><div><p class="eyebrow">Piloto académico</p><h2>Alertas de demostración</h2><p class="muted">Genera dos escenarios simulados para practicar la confirmación y el cierre. No corresponden a mediciones reales.</p></div></div>
+  <form method="post" action="{{ url_for('demo_alerts') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button class="primary" type="submit">Generar 2 alertas de demostración</button>
+  </form>
+</section>
+{% endif %}
 <section class="panel">
   <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Severidad</th><th>Tipo</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr></thead><tbody>
   {% for alerta in alertas %}
   <tr>
     <td>{{ alerta.creada_en.strftime('%d-%m-%Y %H:%M') }}</td>
     <td><span class="severity-label {{ alerta.severidad }}">{{ alerta.severidad }}</span></td>
-    <td>{{ alerta.tipo|replace('_',' ') }}</td><td>{{ alerta.mensaje }}</td><td>{{ alerta.estado }}</td>
-    <td>{% if alerta.estado != 'cerrada' %}<form method="post" action="{{ url_for('update_alert_form', alert_id=alerta._id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button name="accion" value="confirmar" type="submit">Confirmar</button><button name="accion" value="cerrar" type="submit">Cerrar</button></form>{% else %}—{% endif %}</td>
+    <td>{{ alerta.tipo|replace('demo_', '')|replace('_',' ') }}{% if alerta.simulada %} · DEMO{% endif %}</td><td>{{ alerta.mensaje }}</td><td>{{ alerta.estado }}</td>
+    <td>{% if alerta.estado != 'cerrada' %}<form method="post" action="{{ url_for('update_alert_form', alert_id=alerta._id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}">{% if alerta.estado == 'activa' %}<button name="accion" value="confirmar" type="submit">Confirmar</button>{% endif %}<button name="accion" value="cerrar" type="submit">Cerrar</button></form>{% elif alerta.simulada and usuario_actual.rol == 'administrador' %}<form method="post" action="{{ url_for('update_alert_form', alert_id=alerta._id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button name="accion" value="reactivar" type="submit">Reactivar</button></form>{% else %}—{% endif %}</td>
   </tr>
   {% else %}<tr><td colspan="6">Sin alertas registradas.</td></tr>{% endfor %}
   </tbody></table></div>
