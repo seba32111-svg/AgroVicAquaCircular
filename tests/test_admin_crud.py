@@ -235,3 +235,34 @@ def test_deshabilitar_y_eliminar_regla_con_riego_activo(client, database, runtim
     assert client.post(path + "/eliminar").status_code == 302
     assert database.reglas_riego.find_one({"_id": rule["_id"]}) is None
     assert database.eventos_riego.find_one({"_id": event_id})
+
+
+def test_versionar_regla_con_riego_activo(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    zone_id = IDS["zone_1"]
+    previous = database.reglas_riego.find_one({"zona_id": zone_id, "activa": True})
+    event_id = database.eventos_riego.insert_one({
+        "zona_id": zone_id, "usuario_id": IDS["operator"], "tipo": "manual",
+        "fuente": "principal", "estado": "activo", "volumen_l": 2.0,
+        "iniciado_en": datetime.now(timezone.utc),
+    }).inserted_id
+    data = {
+        "zona_id": str(zone_id), "humedad_inicio_pct": "34",
+        "humedad_detencion_pct": "46", "nivel_recuperada_min_pct": "15",
+        "turbidez_max_ntu": "5", "conductividad_max_us_cm": "1200",
+        "duracion_max_min": "12", "prioridad_fuente": "recuperada",
+        "horario_inicio": "06:00",
+    }
+    invalid = client.post("/admin/reglas", data={**data, "humedad_inicio_pct": "99"})
+    assert invalid.status_code == 400
+    assert b"Gestionar reglas" in invalid.data
+    assert database.eventos_riego.find_one({"_id": event_id})["estado"] == "activo"
+    response = client.post("/admin/reglas", data=data, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Gestionar reglas" in response.data
+    assert database.eventos_riego.find_one({"_id": event_id})["estado"] == "detenido_seguridad"
+    assert database.reglas_riego.find_one({"_id": previous["_id"]})["activa"] is False
+    updated = database.reglas_riego.find_one({"zona_id": zone_id, "activa": True})
+    assert updated["version"] > previous["version"]
+    assert updated["humedad_inicio_pct"] == 34
+    assert database.reglas_riego.count_documents({"zona_id": zone_id, "activa": True}) == 1

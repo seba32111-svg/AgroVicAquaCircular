@@ -14,6 +14,7 @@ from typing import Any
 
 import bcrypt
 from bson import ObjectId
+from bson.errors import InvalidId
 from flask import (
     Flask,
     Response,
@@ -568,7 +569,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         role = request.form.get("rol")
         if not EMAIL_RE.match(email) or role not in {"administrador", "operador"} or not validate_password(password):
             flash("Datos de usuario invalidos.", "error")
-            return redirect(url_for("admin_panel")), 400
+            return admin_panel(), 400
         try:
             result = db().usuarios.insert_one(
                 {
@@ -583,7 +584,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
         except DuplicateKeyError:
             flash("El correo ya existe.", "error")
-            return redirect(url_for("admin_panel")), 409
+            return admin_panel(), 409
         audit("usuario_creado", "exitoso", str(result.inserted_id))
         flash("Usuario creado correctamente.", "success")
         return redirect(url_for("admin_panel"))
@@ -596,7 +597,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         location = request.form.get("ubicacion", "").strip()
         if len(name) < 3 or len(crop) < 3 or len(location) < 3:
             flash("Completa nombre, cultivo y ubicacion.", "error")
-            return redirect(url_for("admin_panel")), 400
+            return admin_panel(), 400
         zone = {
             "nombre": name[:80],
             "cultivo": crop[:80],
@@ -620,20 +621,21 @@ def create_app(test_config: dict | None = None) -> Flask:
             turbidity = float(request.form.get("turbidez_max_ntu"))
             conductivity = float(request.form.get("conductividad_max_us_cm"))
             duration = int(request.form.get("duracion_max_min"))
-        except (TypeError, ValueError):
+            priority = request.form.get("prioridad_fuente", "recuperada")
+            schedule = request.form.get("horario_inicio", "06:00")
+            datetime.strptime(schedule, "%H:%M")
+        except (TypeError, ValueError, InvalidId):
             flash("La regla contiene valores invalidos.", "error")
-            return redirect(url_for("admin_panel")), 400
-        if not (0 <= start < stop <= 100 and 0 <= minimum <= 100 and 1 <= duration <= 60):
+            return admin_panel(), 400
+        if not (0 <= start < stop <= 100 and 0 <= minimum <= 100
+                and 0 <= turbidity <= 100 and 0 <= conductivity <= 5000
+                and 1 <= duration <= 60 and priority in {"principal", "recuperada"}):
             flash("Revisa la relacion entre umbrales y limites.", "error")
-            return redirect(url_for("admin_panel")), 400
+            return admin_panel(), 400
         if not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
             flash("Selecciona una zona activa.", "error")
-            return redirect(url_for("admin_panel")), 400
-        if db().eventos_riego.find_one({"zona_id": zone_id, "estado": "activo"}):
-            flash("Primero debes detener el riego activo.", "error")
-            return redirect(url_for("admin_panel")), 409
+            return admin_panel(), 400
         previous = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", DESCENDING)])
-        db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
         rule = {
             "zona_id": zone_id,
             "version": int(previous.get("version", 0) + 1) if previous else 1,
@@ -643,13 +645,16 @@ def create_app(test_config: dict | None = None) -> Flask:
             "turbidez_max_ntu": turbidity,
             "conductividad_max_us_cm": conductivity,
             "duracion_max_min": duration,
-            "prioridad_fuente": request.form.get("prioridad_fuente", "recuperada"),
-            "horario_inicio": request.form.get("horario_inicio", "06:00"),
-            "activa": True,
+            "prioridad_fuente": priority,
+            "horario_inicio": schedule,
+            "activa": False,
             "creada_en": utcnow(),
             "creada_por": current_user()["_id"],
         }
         result = db().reglas_riego.insert_one(rule)
+        close_irrigation_events(zone_id, "regla_versionada")
+        db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
+        db().reglas_riego.update_one({"_id": result.inserted_id}, {"$set": {"activa": True}})
         audit("regla_creada", "exitoso", str(result.inserted_id), {"version": rule["version"]})
         flash("Regla versionada y activada.", "success")
         return redirect(url_for("admin_panel"))
@@ -926,25 +931,40 @@ def create_app(test_config: dict | None = None) -> Flask:
             start = float(payload["humedad_inicio_pct"])
             stop = float(payload["humedad_detencion_pct"])
             duration = int(payload["duracion_max_min"])
-        except (ValueError, TypeError):
+            minimum = float(payload["nivel_recuperada_min_pct"])
+            turbidity = float(payload["turbidez_max_ntu"])
+            conductivity = float(payload["conductividad_max_us_cm"])
+            priority = payload.get("prioridad_fuente", "recuperada")
+            schedule = payload.get("horario_inicio", "06:00")
+            datetime.strptime(schedule, "%H:%M")
+        except (ValueError, TypeError, InvalidId):
             return jsonify(error="regla_invalida"), 400
-        if not 0 <= start < stop <= 100 or not 1 <= duration <= 60:
+        if not (0 <= start < stop <= 100 and 0 <= minimum <= 100
+                and 0 <= turbidity <= 100 and 0 <= conductivity <= 5000
+                and 1 <= duration <= 60 and priority in {"principal", "recuperada"}):
             return jsonify(error="regla_invalida"), 400
         if not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
             return jsonify(error="zona_invalida"), 400
-        if db().eventos_riego.find_one({"zona_id": zone_id, "estado": "activo"}):
-            return jsonify(error="riego_activo"), 409
         previous = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", DESCENDING)])
-        db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
         document = {
-            **payload,
             "zona_id": zone_id,
+            "humedad_inicio_pct": start,
+            "humedad_detencion_pct": stop,
+            "nivel_recuperada_min_pct": minimum,
+            "turbidez_max_ntu": turbidity,
+            "conductividad_max_us_cm": conductivity,
+            "duracion_max_min": duration,
+            "prioridad_fuente": priority,
+            "horario_inicio": schedule,
             "version": int(previous.get("version", 0) + 1) if previous else 1,
-            "activa": True,
+            "activa": False,
             "creada_en": utcnow(),
             "creada_por": current_user()["_id"],
         }
         result = db().reglas_riego.insert_one(document)
+        close_irrigation_events(zone_id, "regla_versionada_api")
+        db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
+        db().reglas_riego.update_one({"_id": result.inserted_id}, {"$set": {"activa": True}})
         audit("regla_creada_api", "exitoso", str(result.inserted_id))
         return jsonify(regla_id=str(result.inserted_id), version=document["version"]), 201
 
@@ -1027,7 +1047,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         audit("watchdog_ejecutado", "exitoso", detalle=result)
         return jsonify(result)
 
-    from backend.admin_crud import crud
+    from backend.admin_crud import crud, close_irrigation_events
     app.register_blueprint(crud)
     return app
 
