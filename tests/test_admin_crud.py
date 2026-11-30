@@ -33,14 +33,18 @@ def test_crud_usuario(client, database, runtime):
     assert updated["nombre"] == "Operador Actualizado"
     assert updated["email"] == "nuevo@agrovic.demo"
     assert updated["control_manual_autorizado"] is True
-    assert client.post(path + "/eliminar").status_code == 302
+    assert client.post(path + "/eliminar").status_code == 409
+    assert database.usuarios.find_one({"_id": user["_id"]})["activo"] is True
+    assert client.post(path + "/editar", data={"nombre": "Operador Actualizado", "email": "nuevo@agrovic.demo", "rol": "operador"}).status_code == 302
     assert database.usuarios.find_one({"_id": user["_id"]})["activo"] is False
     assert client.post(path + "/editar", data={
         "nombre": "Operador Actualizado", "email": "nuevo@agrovic.demo",
         "rol": "operador", "activo": "on",
     }).status_code == 302
     assert database.usuarios.find_one({"_id": user["_id"]})["activo"] is True
-    assert database.auditoria.find_one({"evento": "usuario_desactivado", "objetivo": str(user["_id"])})
+    assert client.post(path + "/editar", data={"nombre": "Operador Actualizado", "email": "nuevo@agrovic.demo", "rol": "operador"}).status_code == 302
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.usuarios.find_one({"_id": user["_id"]}) is None
 
 
 def test_crud_zona(client, database, runtime):
@@ -57,14 +61,18 @@ def test_crud_zona(client, database, runtime):
         "ubicacion": "Sector D", "activa": "on",
     }).status_code == 302
     assert database.zonas_cultivo.find_one({"_id": zone["_id"]})["cultivo"] == "Lechugas"
-    assert client.post(path + "/eliminar").status_code == 302
+    assert client.post(path + "/eliminar").status_code == 409
+    assert database.zonas_cultivo.find_one({"_id": zone["_id"]})["activa"] is True
+    assert client.post(path + "/editar", data={"nombre": "Parcela Modificada", "cultivo": "Lechugas", "ubicacion": "Sector D"}).status_code == 302
     assert database.zonas_cultivo.find_one({"_id": zone["_id"]})["activa"] is False
     assert client.post(path + "/editar", data={
         "nombre": "Parcela Modificada", "cultivo": "Lechugas",
         "ubicacion": "Sector D", "activa": "on",
     }).status_code == 302
     assert database.zonas_cultivo.find_one({"_id": zone["_id"]})["activa"] is True
-    assert database.auditoria.find_one({"evento": "zona_desactivada", "objetivo": str(zone["_id"])})
+    assert client.post(path + "/editar", data={"nombre": "Parcela Modificada", "cultivo": "Lechugas", "ubicacion": "Sector D"}).status_code == 302
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.zonas_cultivo.find_one({"_id": zone["_id"]}) is None
 
 
 def test_crud_dispositivo(client, database, runtime):
@@ -87,13 +95,18 @@ def test_crud_dispositivo(client, database, runtime):
     updated = database.dispositivos.find_one({"_id": device["_id"]})
     assert updated["nombre"] == "ESP32 Modificado"
     assert updated["zona_id"] == IDS["zone_2"]
-    assert client.post(path + "/eliminar").status_code == 302
+    assert client.post(path + "/eliminar").status_code == 409
+    assert database.dispositivos.find_one({"_id": device["_id"]})["activo"] is True
+    assert client.post(path + "/editar", data={"nombre": "ESP32 Modificado", "modelo": "ESP32-S3", "zona_id": str(IDS["zone_2"]), "intervalo_segundos": "240"}).status_code == 302
     assert database.dispositivos.find_one({"_id": device["_id"]})["activo"] is False
     assert client.post(path + "/editar", data={
         "nombre": "ESP32 Modificado", "modelo": "ESP32-S3",
         "zona_id": str(IDS["zone_2"]), "intervalo_segundos": "240", "activo": "on",
     }).status_code == 302
     assert database.dispositivos.find_one({"_id": device["_id"]})["estado"] == "pendiente"
+    assert client.post(path + "/editar", data={"nombre": "ESP32 Modificado", "modelo": "ESP32-S3", "zona_id": str(IDS["zone_2"]), "intervalo_segundos": "240"}).status_code == 302
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.dispositivos.find_one({"_id": device["_id"]}) is None
 
 
 def test_crud_permisos_y_bajas_seguras(client, database, runtime):
@@ -121,7 +134,9 @@ def test_crud_permisos_y_bajas_seguras(client, database, runtime):
 def test_crud_baja_zona_conserva_lecturas(client, database, runtime):
     assert login(client, runtime).status_code == 200
     before = database.lecturas_sensor.count_documents({"meta.zona_id": IDS["zone_1"]})
-    assert client.post(f"/admin/zonas/{IDS['zone_1']}/eliminar").status_code == 302
+    zone = database.zonas_cultivo.find_one({"_id": IDS["zone_1"]})
+    assert client.post(f"/admin/zonas/{IDS['zone_1']}/editar", data={k: zone[k] for k in ("nombre", "cultivo", "ubicacion")}).status_code == 302
+    assert client.post(f"/admin/zonas/{IDS['zone_1']}/eliminar").status_code == 409
     assert database.dispositivos.count_documents({"zona_id": IDS["zone_1"], "activo": True}) == 0
     assert database.lecturas_sensor.count_documents({"meta.zona_id": IDS["zone_1"]}) == before
 
@@ -140,3 +155,23 @@ def test_crud_validacion(client, database, runtime):
     assert b"Gestionar usuarios" in page.data
     assert b"Gestionar zonas" in page.data
     assert b"Gestionar dispositivos" in page.data
+
+
+def test_crud_regla(client, database, runtime):
+    assert login(client, runtime).status_code == 200
+    rule = database.reglas_riego.find_one({"zona_id": IDS["zone_1"], "activa": True})
+    fields = ("humedad_inicio_pct", "humedad_detencion_pct", "nivel_recuperada_min_pct",
+              "turbidez_max_ntu", "conductividad_max_us_cm", "duracion_max_min",
+              "prioridad_fuente", "horario_inicio")
+    data = {key: str(rule[key]) for key in fields}
+    path = f"/admin/reglas/{rule['_id']}"
+    assert client.post(path + "/eliminar").status_code == 409
+    assert client.post(path + "/editar", data=data).status_code == 302
+    assert database.reglas_riego.find_one({"_id": rule["_id"]})["activa"] is False
+    assert client.post(path + "/editar", data={**data, "activa": "on", "humedad_inicio_pct": "34"}).status_code == 302
+    updated = database.reglas_riego.find_one({"zona_id": IDS["zone_1"], "activa": True})
+    assert updated["version"] > rule["version"]
+    assert updated["humedad_inicio_pct"] == 34
+    assert client.post(path + "/eliminar").status_code == 302
+    assert database.reglas_riego.find_one({"_id": rule["_id"]}) is None
+    assert database.reglas_riego.find_one({"_id": updated["_id"]})["activa"] is True

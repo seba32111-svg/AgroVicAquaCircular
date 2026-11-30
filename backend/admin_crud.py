@@ -4,7 +4,7 @@ import secrets
 
 import bcrypt
 from bson.errors import InvalidId
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 from pymongo.errors import DuplicateKeyError
 
 from backend.app import (
@@ -23,7 +23,7 @@ def obj_id(value):
 
 def error(message, status=400):
     flash(message, "error")
-    return redirect(url_for("admin_panel")), status
+    return current_app.view_functions["admin_panel"](), status
 
 
 def text_value(field, low, high):
@@ -31,6 +31,20 @@ def text_value(field, low, high):
     if not low <= len(value) <= high:
         raise ValueError(field)
     return value
+
+
+def has_references(checks):
+    return any(db()[collection].find_one(query, {"_id": 1}) is not None
+               for collection, query in checks)
+
+
+def remove_inactive(collection, oid, state_field, event, label, detail=None):
+    result = db()[collection].delete_one({"_id": oid, state_field: False})
+    if not result.deleted_count:
+        return error("El registro cambió de estado. Actualiza la página e inténtalo nuevamente.", 409)
+    audit(event, "exitoso", str(oid), detail or {})
+    flash(f"{label} eliminado correctamente.", "success")
+    return redirect(url_for("admin_panel"))
 
 
 def ensure_no_live_irrigation(zone_id):
@@ -84,15 +98,19 @@ def delete_user(user_id):
     if not previous:
         abort(404)
     if oid == current_user()["_id"]:
-        return error("No puedes desactivar tu propia cuenta.", 409)
-    if (previous["rol"] == "administrador" and previous["activo"]
-            and db().usuarios.count_documents({"rol": "administrador", "activo": True}) <= 1):
-        return error("Debe permanecer al menos un administrador activo.", 409)
-    db().usuarios.update_one({"_id": oid}, {"$set": {"activo": False, "actualizado_en": utcnow()}})
-    audit("usuario_desactivado", "exitoso", user_id)
-    flash("Usuario desactivado sin perder el historial.", "success")
-    return redirect(url_for("admin_panel"))
-
+        return error("No puedes eliminar tu propia cuenta.", 409)
+    if previous.get("activo") is not False:
+        return error("Primero debes deshabilitar el usuario en Modificar para eliminarlo.", 409)
+    if has_references([
+        ("eventos_riego", {"usuario_id": oid}),
+        ("reglas_riego", {"creada_por": oid}),
+        ("alertas", {"$or": [{"confirmada_por": oid}, {"cerrada_por": oid}]}),
+        ("auditoria", {"usuario_id": oid}),
+        ("tokens_recuperacion", {"usuario_id": oid}),
+    ]):
+        return error("El usuario tiene registros asociados. Debe permanecer deshabilitado para conservar la trazabilidad.", 409)
+    return remove_inactive("usuarios", oid, "activo", "usuario_eliminado", "Usuario",
+                           {"nombre": previous.get("nombre"), "rol": previous.get("rol")})
 
 @crud.post("/zonas/<zone_id>/editar")
 @roles_required("administrador")
@@ -126,20 +144,22 @@ def edit_zone(zone_id):
 @roles_required("administrador")
 def delete_zone(zone_id):
     oid = obj_id(zone_id)
-    if not db().zonas_cultivo.find_one({"_id": oid}):
+    previous = db().zonas_cultivo.find_one({"_id": oid})
+    if not previous:
         abort(404)
-    if not ensure_no_live_irrigation(oid):
-        return error("No puedes eliminar una zona con riego activo.", 409)
-    db().zonas_cultivo.update_one({"_id": oid}, {"$set": {
-        "activa": False, "actualizada_en": utcnow(),
-    }})
-    db().dispositivos.update_many({"zona_id": oid, "activo": True}, {"$set": {
-        "activo": False, "estado": "inactivo", "actualizado_en": utcnow(),
-    }})
-    audit("zona_desactivada", "exitoso", zone_id)
-    flash("Zona desactivada, conservando las lecturas historicas.", "success")
-    return redirect(url_for("admin_panel"))
-
+    if previous.get("activa") is not False:
+        return error("Primero debes deshabilitar la zona en Modificar para eliminarla.", 409)
+    if has_references([
+        ("dispositivos", {"zona_id": oid}),
+        ("fuentes_agua", {"zona_id": oid}),
+        ("reglas_riego", {"zona_id": oid}),
+        ("eventos_riego", {"zona_id": oid}),
+        ("alertas", {"zona_id": oid}),
+        ("lecturas_sensor", {"meta.zona_id": oid}),
+    ]):
+        return error("La zona tiene dispositivos, configuración o historial asociado. Conserva la zona deshabilitada; no se borrarán sus datos.", 409)
+    return remove_inactive("zonas_cultivo", oid, "activa", "zona_eliminada", "Registro de zona",
+                           {"nombre": previous.get("nombre")})
 
 @crud.post("/dispositivos")
 @roles_required("administrador")
@@ -205,11 +225,92 @@ def edit_device(device_id):
 @roles_required("administrador")
 def delete_device(device_id):
     oid = obj_id(device_id)
-    if not db().dispositivos.find_one({"_id": oid}):
+    previous = db().dispositivos.find_one({"_id": oid})
+    if not previous:
         abort(404)
-    db().dispositivos.update_one({"_id": oid}, {"$set": {
-        "activo": False, "estado": "inactivo", "actualizado_en": utcnow(),
-    }})
-    audit("dispositivo_desactivado", "exitoso", device_id)
-    flash("Dispositivo desactivado sin perder sus lecturas historicas.", "success")
+    if previous.get("activo") is not False:
+        return error("Primero debes deshabilitar el dispositivo en Modificar para eliminarlo.", 409)
+    if has_references([
+        ("lecturas_sensor", {"meta.dispositivo_id": oid}),
+        ("eventos_riego", {"dispositivo_id": oid}),
+        ("alertas", {"dispositivo_id": oid}),
+    ]):
+        return error("El dispositivo tiene historial asociado. Debe permanecer deshabilitado para conservar sus lecturas.", 409)
+    return remove_inactive("dispositivos", oid, "activo", "dispositivo_eliminado", "Dispositivo",
+                           {"nombre": previous.get("nombre")})
+
+
+@crud.post("/reglas/<rule_id>/editar")
+@roles_required("administrador")
+def edit_rule(rule_id):
+    oid = obj_id(rule_id)
+    previous = db().reglas_riego.find_one({"_id": oid})
+    if not previous:
+        abort(404)
+    zone_id = previous["zona_id"]
+    active = request.form.get("activa") == "on"
+    try:
+        from datetime import time
+        values = {field: float(request.form[field]) for field in (
+            "humedad_inicio_pct", "humedad_detencion_pct", "nivel_recuperada_min_pct",
+            "turbidez_max_ntu", "conductividad_max_us_cm")}
+        values["duracion_max_min"] = int(request.form["duracion_max_min"])
+        values["prioridad_fuente"] = request.form["prioridad_fuente"]
+        values["horario_inicio"] = request.form["horario_inicio"]
+        time.fromisoformat(values["horario_inicio"])
+        if not (0 <= values["humedad_inicio_pct"] < values["humedad_detencion_pct"] <= 100
+                and 0 <= values["nivel_recuperada_min_pct"] <= 100
+                and 0 <= values["turbidez_max_ntu"] <= 100
+                and 0 <= values["conductividad_max_us_cm"] <= 5000
+                and 1 <= values["duracion_max_min"] <= 60
+                and values["prioridad_fuente"] in {"principal", "recuperada"}):
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        return error("Los parámetros de la regla no son válidos.")
+    if active and not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
+        return error("La regla requiere una zona activa.", 409)
+    if not ensure_no_live_irrigation(zone_id):
+        return error("Primero debes detener el riego activo de esta zona.", 409)
+    changed = any(previous.get(key) != value for key, value in values.items())
+    if changed:
+        latest = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", -1)])
+        version = int(latest["version"]) + 1
+        new_id = db().reglas_riego.insert_one({
+            **values, "zona_id": zone_id, "version": version, "activa": False,
+            "creada_en": utcnow(), "creada_por": current_user()["_id"],
+        }).inserted_id
+        db().reglas_riego.update_one({"_id": oid}, {"$set": {"activa": False}})
+        target = new_id
+    else:
+        target = oid
+        version = previous["version"]
+    if active:
+        db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
+    db().reglas_riego.update_one({"_id": target}, {"$set": {"activa": active}})
+    audit("regla_modificada_panel", "exitoso", str(target),
+          {"version": version, "activa": active, "version_anterior_id": str(oid)})
+    flash("Regla actualizada." if not changed else "Nueva versión guardada; se conserva la anterior.", "success")
     return redirect(url_for("admin_panel"))
+
+
+@crud.post("/reglas/<rule_id>/eliminar")
+@roles_required("administrador")
+def delete_rule(rule_id):
+    oid = obj_id(rule_id)
+    previous = db().reglas_riego.find_one({"_id": oid})
+    if not previous:
+        abort(404)
+    if previous.get("activa") is not False:
+        return error("Primero debes deshabilitar la regla en Modificar para eliminarla.", 409)
+    if not ensure_no_live_irrigation(previous["zona_id"]) or has_references([
+        ("eventos_riego", {"regla_id": oid}),
+        ("lecturas_sensor", {"regla_id": oid}),
+    ]):
+        return error("La regla tiene operaciones asociadas. Conserva la versión deshabilitada.", 409)
+    detail = {key: previous.get(key) for key in (
+        "version", "humedad_inicio_pct", "humedad_detencion_pct", "nivel_recuperada_min_pct",
+        "turbidez_max_ntu", "conductividad_max_us_cm", "duracion_max_min", "prioridad_fuente", "horario_inicio")}
+    detail["zona_id"] = str(previous["zona_id"])
+    return remove_inactive("reglas_riego", oid, "activa", "regla_eliminada", "Registro de regla", detail)
+
+

@@ -15,3 +15,11 @@ document.querySelectorAll("form[data-confirm]").forEach((form) => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 });
+
+// La validación definitiva también se ejecuta en el servidor.
+document.querySelectorAll("form[data-block-message]").forEach((form) => {
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    window.alert(form.dataset.blockMessage);
+  });
+});

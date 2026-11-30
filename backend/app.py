@@ -168,7 +168,9 @@ def latest_reading(zone_id: ObjectId):
 
 
 def source_decision(zone_id: ObjectId, reading: dict | None = None) -> dict:
-    rule = active_rule(zone_id) or {}
+    rule = active_rule(zone_id)
+    if not rule:
+        return {"fuente": "ninguna", "recuperada_apta": False, "motivo": "sin_regla_activa", "regla": {}}
     reading = reading or latest_reading(zone_id) or {}
     quality = reading.get("calidad", {})
     recovered_level = float(reading.get("nivel_recuperada_pct", 0))
@@ -305,6 +307,8 @@ def create_irrigation(payload: dict, actor: dict) -> tuple[dict | None, int, str
         return None, 403, "operador_no_autorizado"
     requested_source = payload.get("fuente", "automatica")
     decision = source_decision(zone_id)
+    if not decision["regla"]:
+        return None, 409, "sin_regla_activa"
     source = decision["fuente"] if requested_source == "automatica" else requested_source
     if source not in {"principal", "recuperada"}:
         return None, 400, "fuente_invalida"
@@ -326,6 +330,7 @@ def create_irrigation(payload: dict, actor: dict) -> tuple[dict | None, int, str
         return None, 400, "motivo_requerido"
     event = {
         "zona_id": zone_id,
+        "regla_id": rule["_id"],
         "usuario_id": actor["_id"],
         "tipo": "manual",
         "fuente": source,
@@ -552,7 +557,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             zonas=list(db().zonas_cultivo.find().sort("nombre", ASCENDING)),
             zonas_activas=list(db().zonas_cultivo.find({"activa": True}).sort("nombre", ASCENDING)),
             dispositivos=list(db().dispositivos.find().sort("nombre", ASCENDING)),
-            reglas=list(db().reglas_riego.find({"activa": True})),
+            reglas=list(db().reglas_riego.find().sort([("zona_id", ASCENDING), ("version", DESCENDING)])),
         )
 
     @app.post("/admin/usuarios")
@@ -621,7 +626,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not (0 <= start < stop <= 100 and 0 <= minimum <= 100 and 1 <= duration <= 60):
             flash("Revisa la relacion entre umbrales y limites.", "error")
             return redirect(url_for("admin_panel")), 400
-        previous = active_rule(zone_id)
+        if not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
+            flash("Selecciona una zona activa.", "error")
+            return redirect(url_for("admin_panel")), 400
+        if db().eventos_riego.find_one({"zona_id": zone_id, "estado": "activo"}):
+            flash("Primero debes detener el riego activo.", "error")
+            return redirect(url_for("admin_panel")), 409
+        previous = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", DESCENDING)])
         db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
         rule = {
             "zona_id": zone_id,
@@ -916,7 +927,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             return jsonify(error="regla_invalida"), 400
         if not 0 <= start < stop <= 100 or not 1 <= duration <= 60:
             return jsonify(error="regla_invalida"), 400
-        previous = active_rule(zone_id)
+        if not db().zonas_cultivo.find_one({"_id": zone_id, "activa": True}):
+            return jsonify(error="zona_invalida"), 400
+        if db().eventos_riego.find_one({"zona_id": zone_id, "estado": "activo"}):
+            return jsonify(error="riego_activo"), 409
+        previous = db().reglas_riego.find_one({"zona_id": zone_id}, sort=[("version", DESCENDING)])
         db().reglas_riego.update_many({"zona_id": zone_id, "activa": True}, {"$set": {"activa": False}})
         document = {
             **payload,

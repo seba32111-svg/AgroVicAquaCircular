@@ -60,7 +60,7 @@
 </section>
 
 <section class="panel">
-  <div class="section-title compact"><div><p class="eyebrow">CRUD 01</p><h2>Gestionar usuarios y operadores</h2></div></div>
+  <div class="section-title compact"><div><p class="eyebrow">Gestión de acceso</p><h2>Gestionar usuarios y operadores</h2></div></div>
   {% for usuario in usuarios %}
   <div class="crud-item">
     <div class="crud-heading"><div><strong>{{ usuario.nombre }}</strong><small>{{ usuario.email }} · {{ usuario.rol }}</small></div><span class="crud-status">{{ 'Activo' if usuario.activo else 'Inactivo' }}</span></div>
@@ -76,14 +76,14 @@
           <button class="primary span-3" type="submit">Guardar usuario</button>
         </form>
       </details>
-      {% if usuario.activo %}<form method="post" action="{{ url_for('crud.delete_user', user_id=usuario._id) }}" data-confirm="¿Desactivar este usuario? Su historial permanecerá guardado."><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar / desactivar</button></form>{% endif %}
+      <form method="post" action="{{ url_for('crud.delete_user', user_id=usuario._id) }}" {% if usuario.activo %}data-block-message="Primero debes deshabilitar el registro en Modificar para eliminarlo."{% else %}data-confirm="¿Eliminar definitivamente este registro de usuario? Esta acción no se puede deshacer."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
     </div>
   </div>
   {% else %}<p>No hay usuarios registrados.</p>{% endfor %}
 </section>
 
 <section class="panel">
-  <div class="section-title compact"><div><p class="eyebrow">CRUD 02</p><h2>Gestionar zonas de cultivo</h2></div></div>
+  <div class="section-title compact"><div><p class="eyebrow">CRUD 01</p><h2>Gestionar zonas de cultivo</h2></div></div>
   {% for zona in zonas %}
   <div class="crud-item">
     <div class="crud-heading"><div><strong>{{ zona.nombre }}</strong><small>{{ zona.cultivo }} · {{ zona.ubicacion }}</small></div><span class="crud-status">{{ 'Activa' if zona.activa else 'Inactiva' }}</span></div>
@@ -98,14 +98,14 @@
           <button class="primary span-3" type="submit">Guardar zona</button>
         </form>
       </details>
-      {% if zona.activa %}<form method="post" action="{{ url_for('crud.delete_zone', zone_id=zona._id) }}" data-confirm="¿Desactivar esta zona y sus dispositivos? Las lecturas se conservan."><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar / desactivar</button></form>{% endif %}
+      <form method="post" action="{{ url_for('crud.delete_zone', zone_id=zona._id) }}" {% if zona.activa %}data-block-message="Primero debes deshabilitar el registro en Modificar para eliminarlo."{% else %}data-confirm="¿Eliminar definitivamente este registro de zona? Esta acción no se puede deshacer."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
     </div>
   </div>
   {% else %}<p>No hay zonas registradas.</p>{% endfor %}
 </section>
 
 <section class="panel">
-  <div class="section-title compact"><div><p class="eyebrow">CRUD 03</p><h2>Gestionar dispositivos ESP32</h2></div></div>
+  <div class="section-title compact"><div><p class="eyebrow">CRUD 02</p><h2>Gestionar dispositivos ESP32</h2></div></div>
   {% for dispositivo in dispositivos %}
   <div class="crud-item">
     <div class="crud-heading"><div><strong>{{ dispositivo.nombre }}</strong><small>{{ dispositivo.modelo }} · {{ dispositivo.estado }}</small></div><span class="crud-status">{{ 'Activo' if dispositivo.activo else 'Inactivo' }}</span></div>
@@ -121,10 +121,36 @@
           <button class="primary span-3" type="submit">Guardar dispositivo</button>
         </form>
       </details>
-      {% if dispositivo.activo %}<form method="post" action="{{ url_for('crud.delete_device', device_id=dispositivo._id) }}" data-confirm="¿Desactivar el dispositivo? El historial se conserva."><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar / desactivar</button></form>{% endif %}
+      <form method="post" action="{{ url_for('crud.delete_device', device_id=dispositivo._id) }}" {% if dispositivo.activo %}data-block-message="Primero debes deshabilitar el registro en Modificar para eliminarlo."{% else %}data-confirm="¿Eliminar definitivamente este registro de dispositivo? Esta acción no se puede deshacer."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
     </div>
   </div>
   {% else %}<p>No hay dispositivos registrados.</p>{% endfor %}
 </section>
-<p class="muted">La eliminación es lógica: se desactiva el registro y se preserva su historial. Utiliza Modificar para reactivarlo.</p>
+<section class="panel">
+  <div class="section-title compact"><div><p class="eyebrow">CRUD 03</p><h2>Gestionar reglas de riego y reúso</h2><p class="muted">Modifica los parámetros o cambia el estado de cada versión.</p></div></div>
+  {% for regla in reglas %}
+  <div class="crud-item">
+    <div class="crud-heading"><div><strong>{% for zona in zonas if zona._id == regla.zona_id %}{{ zona.nombre }}{% else %}Zona no disponible{% endfor %} · Versión {{ regla.version }}</strong><small>Humedad {{ regla.humedad_inicio_pct }}–{{ regla.humedad_detencion_pct }} % · {{ regla.prioridad_fuente }}</small></div><span class="crud-status">{{ 'Activa' if regla.activa else 'Inactiva' }}</span></div>
+    <div class="crud-actions">
+      <details><summary>Modificar</summary>
+        <form method="post" action="{{ url_for('crud.edit_rule', rule_id=regla._id) }}" class="form-grid three crud-form">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <label>Inicio por humedad (%)<input type="number" name="humedad_inicio_pct" min="0" max="99" step="any" value="{{ regla.humedad_inicio_pct }}" required></label>
+          <label>Detención por humedad (%)<input type="number" name="humedad_detencion_pct" min="1" max="100" step="any" value="{{ regla.humedad_detencion_pct }}" required></label>
+          <label>Nivel recuperada mínimo (%)<input type="number" name="nivel_recuperada_min_pct" min="0" max="100" step="any" value="{{ regla.nivel_recuperada_min_pct }}" required></label>
+          <label>Turbidez máxima (NTU)<input type="number" name="turbidez_max_ntu" min="0" max="100" step="any" value="{{ regla.turbidez_max_ntu }}" required></label>
+          <label>Conductividad máxima (µS/cm)<input type="number" name="conductividad_max_us_cm" min="0" max="5000" step="any" value="{{ regla.conductividad_max_us_cm }}" required></label>
+          <label>Duración máxima (min)<input type="number" name="duracion_max_min" min="1" max="60" value="{{ regla.duracion_max_min }}" required></label>
+          <label>Prioridad<select name="prioridad_fuente"><option value="recuperada" {% if regla.prioridad_fuente == 'recuperada' %}selected{% endif %}>Recuperada</option><option value="principal" {% if regla.prioridad_fuente == 'principal' %}selected{% endif %}>Principal</option></select></label>
+          <label>Horario<input type="time" name="horario_inicio" value="{{ regla.horario_inicio|default('06:00') }}" required></label>
+          <div class="check-row"><label><input type="checkbox" name="activa" {% if regla.activa %}checked{% endif %}> Regla activa</label></div>
+          <button class="primary span-3" type="submit">Guardar regla</button>
+        </form>
+      </details>
+      <form method="post" action="{{ url_for('crud.delete_rule', rule_id=regla._id) }}" {% if regla.activa %}data-block-message="Primero debes deshabilitar la regla en Modificar para eliminarla."{% else %}data-confirm="¿Eliminar definitivamente esta versión? Se conservará constancia en auditoría."{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="crud-delete" type="submit">Eliminar</button></form>
+    </div>
+  </div>
+  {% else %}<p>No hay reglas registradas.</p>{% endfor %}
+</section>
+<p class="muted">Para deshabilitar o reactivar un registro, abre Modificar, cambia la casilla de estado y guarda. Eliminar solo está permitido si el registro está inactivo y no tiene dependencias que deban conservarse.</p>
 {% endblock %}
