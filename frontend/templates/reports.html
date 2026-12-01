@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Informes | AgroVic{% endblock %}
 {% block content %}
-<header class="page-heading"><div><p class="eyebrow">Medición de resultados</p><h1>Balance hídrico</h1><p>Consumo, captura y sustitución de agua principal.</p></div><a class="primary button-link" href="{{ url_for('reports_csv') }}">Exportar CSV</a></header>
+<header class="page-heading"><div><p class="eyebrow">Medición de resultados</p><h1>Balance hídrico</h1><p>Consumo, captura y sustitución de agua principal.</p></div><div style="display:flex;gap:12px;flex-wrap:wrap"><a class="primary button-link" href="{{ url_for('reports_xlsx') }}">Exportar Excel</a><a class="button-link" href="{{ url_for('reports_csv') }}">Exportar CSV</a></div></header>
 <section class="metric-grid">
   <article class="metric featured"><span>Sustitución</span><strong>{{ balance.sustitucion_pct }}%</strong><small>agua principal evitada</small></article>
   <article class="metric"><span>Consumo total</span><strong>{{ balance.consumo_total_l }} L</strong></article>

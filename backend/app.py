@@ -773,24 +773,40 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def reports_csv():
         output = io.StringIO()
-        writer = csv.writer(output)
+        from backend.report_excel import safe_csv_text
+        writer = csv.writer(output, delimiter=";")
         writer.writerow(["fecha", "zona_id", "fuente", "estado", "volumen_l", "motivo"])
         for item in db().eventos_riego.find().sort("iniciado_en", ASCENDING):
             writer.writerow(
                 [
                     item["iniciado_en"].isoformat(),
                     str(item["zona_id"]),
-                    item["fuente"],
-                    item["estado"],
-                    item.get("volumen_l", 0),
-                    item.get("motivo", ""),
+                    safe_csv_text(item["fuente"]),
+                    safe_csv_text(item["estado"]),
+                    str(item.get("volumen_l", 0)).replace(".", ","),
+                    safe_csv_text(item.get("motivo", "")),
                 ]
             )
         audit("reporte_exportado", "exitoso", "balance.csv")
         return Response(
-            output.getvalue(),
-            mimetype="text/csv",
+            output.getvalue().encode("utf-8-sig"),
+            content_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=balance_hidrico.csv"},
+        )
+
+    @app.get("/reportes/balance.xlsx")
+    @login_required
+    def reports_xlsx():
+        from backend.report_excel import build_workbook
+        zones = {str(zone["_id"]): zone["nombre"]
+                 for zone in db().zonas_cultivo.find({}, {"nombre": 1})}
+        events = db().eventos_riego.find().sort("iniciado_en", DESCENDING)
+        content = build_workbook(water_balance(), events, zones, utcnow())
+        audit("reporte_exportado", "exitoso", "balance.xlsx")
+        return Response(
+            content,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename=AgroVic_Balance_Hidrico.xlsx"},
         )
 
     @app.post("/api/v1/auth/login")

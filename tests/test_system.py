@@ -466,3 +466,25 @@ def test_cp16_watchdog_safe_stop_and_disconnect(database, record):
         "Riego detenido, dispositivo desconectado y alertas críticas creadas",
         ["RF09", "RF13", "RNF06"],
     )
+
+
+def test_export_excel_formateado(client, database, runtime):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    assert login(client, runtime, "operator").status_code == 200
+    response = client.get("/reportes/balance.xlsx")
+    assert response.status_code == 200
+    assert response.mimetype == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    workbook = load_workbook(BytesIO(response.data))
+    assert workbook.sheetnames == ["Resumen hídrico", "Historial de riego"]
+    summary = workbook["Resumen hídrico"]
+    assert summary["B5"].value == 294
+    assert summary["B9"].number_format == "0.00%"
+    history = workbook["Historial de riego"]
+    assert history.max_row == database.eventos_riego.count_documents({}) + 4
+    assert "HistorialRiego" in history.tables
+    assert history["F5"].data_type == "n"
+    assert history.freeze_panes == "C5"
+    csv_response = client.get("/reportes/balance.csv")
+    assert csv_response.data.startswith(b"\xef\xbb\xbf")
+    assert b"fecha;zona_id;fuente;estado;volumen_l;motivo" in csv_response.data
